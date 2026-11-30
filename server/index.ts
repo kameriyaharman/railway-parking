@@ -14,17 +14,26 @@ const DEFAULT_CONFIG = {
   agency: "NIKITA AGENCIES", contractor: "Kumar Niraj", gstin: "20ANAPK3378C1ZL", phone: "9431363844",
   agreement: "C/197/BKSC/MX/QT-2/11/26", station: "Bokaro Steel City (BKSC)", stationLong: "Bokaro Steel City Railway Station", short: "BKSC",
   upiVpa: "", upiName: "Nikita Agencies",
+  // Tariff = ordered slabs ("up to N minutes → rate per vehicle type"), fully editable from the admin panel.
+  // Parking beyond the last slab: perDay × every started 24 h. Pick & Drop beyond its last slab: pdHourly × every started hour.
   tariff: {
-    slabs: [120, 360, 720, 1440],
-    parking: { cycle: [6, 9, 12, 15], bike: [12, 15, 18, 24], auto: [12, 18, 24, 42], car: [18, 30, 36, 59], bus: [30, 36, 42, 70] },
+    parkSlabs: [
+      { upto: 120, rate: { cycle: 6, bike: 12, auto: 12, car: 18, bus: 30 } },
+      { upto: 360, rate: { cycle: 9, bike: 15, auto: 18, car: 30, bus: 36 } },
+      { upto: 720, rate: { cycle: 12, bike: 18, auto: 24, car: 36, bus: 42 } },
+      { upto: 1440, rate: { cycle: 15, bike: 24, auto: 42, car: 59, bus: 70 } },
+    ],
     perDay: { cycle: 15, bike: 24, auto: 42, car: 59, bus: 70 },
     pass: { cycle: 236, bike: 472, auto: 885, car: 1180, bus: 0 },
-    // Pick & Drop: ≤pdFree free · ≤pdMax → pd · ≤pdHour → pd2 · beyond → pdHourly × every started hour
-    pd: { cycle: 25, bike: 25, auto: 25, car: 25, bus: 25 },
-    pd2: { cycle: 60, bike: 60, auto: 60, car: 60, bus: 60 },
+    pdSlabs: [
+      { upto: 15, rate: { cycle: 0, bike: 0, auto: 0, car: 0, bus: 0 } },
+      { upto: 30, rate: { cycle: 25, bike: 25, auto: 25, car: 25, bus: 25 } },
+      { upto: 60, rate: { cycle: 60, bike: 60, auto: 60, car: 60, bus: 60 } },
+    ],
     pdHourly: { cycle: 60, bike: 60, auto: 60, car: 60, bus: 60 },
-    pdFree: 15, pdMax: 30, pdHour: 60, helmet: 12, lostToken: 50,
-  },
+    helmet: 12, lostToken: 50,
+  } as any,
+  photoDays: 90,
   alerts: { dailySummary: true, full90: true, cashMismatch: true },
 };
 
@@ -42,6 +51,9 @@ async function migrate() {
   create index if not exists tickets_out on tickets(out_at);
   create table if not exists passes(id serial primary key, holder text default '', mobile text default '', vehicle_no text not null, vtype text not null, start_date date not null, end_date date not null, amount int default 0, pay_mode text default 'Cash', created_at timestamptz default now(), active boolean default true);
   create table if not exists audit(id serial primary key, at timestamptz default now(), actor text, action text, details jsonb);
+  create table if not exists photos(id serial primary key, ticket_id int not null, kind text not null, data bytea not null, created_at timestamptz default now());
+  create index if not exists photos_ticket on photos(ticket_id);
+  create index if not exists photos_created on photos(created_at);
   `);
   const [c] = await sql`select count(*)::int n from stands`;
   if (c.n === 0) {
@@ -52,17 +64,6 @@ async function migrate() {
   }
   const [s] = await sql`select count(*)::int n from settings where key='config'`;
   if (s.n === 0) await sql`insert into settings(key,value) values('config', ${JSON.stringify(DEFAULT_CONFIG)}::jsonb)`;
-  else {
-    // One-time switch to the new Pick & Drop tariff (Nov 2026): 15 free · 30 → ₹25 · 60 → ₹60 · then ₹60/hr.
-    const [cur] = await sql`select value from settings where key='config'`;
-    const v = typeof cur.value === "string" ? JSON.parse(cur.value) : cur.value;
-    if (!v.tariff?.pd2) {
-      const t = DEFAULT_CONFIG.tariff;
-      v.tariff = { ...(v.tariff || {}), pd: t.pd, pd2: t.pd2, pdHourly: t.pdHourly, pdFree: 15, pdMax: 30, pdHour: 60 };
-      await sql`update settings set value=${JSON.stringify(v)}::jsonb where key='config'`;
-      await audit("system", "update_config", { keys: ["tariff (new Pick & Drop rates)"] });
-    }
-  }
   const [a] = await sql`select count(*)::int n from staff where role='admin'`;
   if (a.n === 0) {
     const mobile = Bun.env.ADMIN_MOBILE || "9431363844";
@@ -77,33 +78,76 @@ async function getConfig() {
   if (!CONFIG_CACHE) {
     const [r] = await sql`select value from settings where key='config'`;
     const v = typeof r.value === "string" ? JSON.parse(r.value) : r.value;
-    CONFIG_CACHE = { ...DEFAULT_CONFIG, ...v, tariff: { ...DEFAULT_CONFIG.tariff, ...(v.tariff || {}) } };
+    CONFIG_CACHE = { ...DEFAULT_CONFIG, ...v, tariff: withLegacy(normalizeTariff(v.tariff || DEFAULT_CONFIG.tariff)) };
   }
   return CONFIG_CACHE;
 }
 
 // ---------------- tariff engine ----------------
+type Rates = Record<string, number>;
+type Slab = { upto: number; rate: Rates };
+const num = (x: any) => Math.max(0, Math.round(Number(x) || 0));
+const rates = (r: any): Rates => Object.fromEntries(TYPES.map((k) => [k, num(r?.[k])]));
+const cleanSlabs = (a: any): Slab[] =>
+  (Array.isArray(a) ? a : []).map((x) => ({ upto: num(x?.upto), rate: rates(x?.rate) })).filter((x) => x.upto > 0).sort((x, y) => x.upto - y.upto)
+    .filter((x, i, arr) => i === 0 || x.upto !== arr[i - 1].upto);
+
+/** Accepts the current slab format or the old fixed-field format and returns the slab format. */
+export function normalizeTariff(t: any) {
+  const d = DEFAULT_CONFIG.tariff;
+  let parkSlabs = cleanSlabs(t?.parkSlabs);
+  if (!parkSlabs.length && Array.isArray(t?.slabs) && t?.parking)
+    parkSlabs = cleanSlabs(t.slabs.map((upto: number, i: number) => ({ upto, rate: Object.fromEntries(TYPES.map((k) => [k, t.parking[k]?.[i]])) })));
+  if (!parkSlabs.length) parkSlabs = d.parkSlabs;
+  let pdSlabs = cleanSlabs(t?.pdSlabs);
+  if (!pdSlabs.length && t?.pdFree) {
+    pdSlabs = [{ upto: t.pdFree, rate: rates({}) }];
+    if (t.pdMax && t.pd) pdSlabs.push({ upto: t.pdMax, rate: rates(t.pd) });
+    if (t.pdHour && t.pd2) pdSlabs.push({ upto: t.pdHour, rate: rates(t.pd2) });
+    pdSlabs = cleanSlabs(pdSlabs);
+  }
+  if (!pdSlabs.length) pdSlabs = d.pdSlabs;
+  return {
+    parkSlabs, pdSlabs,
+    perDay: rates(t?.perDay ?? d.perDay), pass: rates(t?.pass ?? d.pass), pdHourly: rates(t?.pdHourly ?? d.pdHourly),
+    helmet: num(t?.helmet ?? d.helmet), lostToken: num(t?.lostToken ?? d.lostToken),
+  };
+}
+/** Adds the old field names so app versions ≤1.0.2 keep showing rates. */
+function withLegacy(t: ReturnType<typeof normalizeTariff>) {
+  const p = t.pdSlabs;
+  return {
+    ...t,
+    slabs: t.parkSlabs.map((s) => s.upto),
+    parking: Object.fromEntries(TYPES.map((k) => [k, t.parkSlabs.map((s) => s.rate[k])])),
+    pdFree: p[0]?.upto ?? 0, pdMax: p[1]?.upto ?? p[0]?.upto ?? 0, pdHour: p[2]?.upto ?? p[1]?.upto ?? 0,
+    pd: p[1]?.rate ?? rates({}), pd2: p[2]?.rate ?? p[1]?.rate ?? rates({}),
+  };
+}
+export const fmtMin = (m: number) => (m < 60 ? `${m} min` : `${+(m / 60).toFixed(2)} hr${m === 60 ? "" : "s"}`);
+const slabLabel = (sl: Slab[], i: number) => (i === 0 ? `Up to ${fmtMin(sl[0].upto)}` : `${fmtMin(sl[i - 1].upto)}–${fmtMin(sl[i].upto)}`);
+
 export function calcCharge(cfg: any, kind: string, vtype: string, minutes: number, helmet: boolean, lost = false) {
   const t = cfg.tariff;
   const m = Math.max(1, Math.ceil(minutes));
   let parking = 0, slab = "", note = "";
   const parkCalc = () => {
-    if (m <= t.slabs[3]) {
-      const i = t.slabs.findIndex((x: number) => m <= x);
-      parking = t.parking[vtype][i];
-      slab = ["Up to 2 hrs", "2–6 hrs", "6–12 hrs", "12–24 hrs"][i];
-    } else {
-      const d = Math.ceil(m / 1440);
-      parking = d * t.perDay[vtype];
-      slab = `${d} days × ₹${t.perDay[vtype]}`;
-    }
+    const sl: Slab[] = t.parkSlabs;
+    const i = sl.findIndex((x) => m <= x.upto);
+    if (i >= 0) { parking = sl[i].rate[vtype] ?? 0; slab = slabLabel(sl, i); }
+    else { const d = Math.ceil(m / 1440); parking = d * (t.perDay[vtype] ?? 0); slab = `${d} day${d > 1 ? "s" : ""} × ₹${t.perDay[vtype]}`; }
   };
   if (kind === "pass") { slab = "Monthly pass"; }
   else if (kind === "pd") {
-    if (m <= t.pdFree) { slab = `≤${t.pdFree} min`; note = `Within ${t.pdFree} min — FREE`; }
-    else if (m <= t.pdMax) { parking = t.pd[vtype]; slab = `${t.pdFree}–${t.pdMax} min`; note = `${t.pdFree} – ${t.pdMax} min — Pick & Drop charge`; }
-    else if (m <= t.pdHour) { parking = t.pd2[vtype]; slab = `${t.pdMax}–${t.pdHour} min`; note = `${t.pdMax} – ${t.pdHour} min — Pick & Drop charge`; }
-    else { const hrs = Math.ceil(m / 60); parking = hrs * t.pdHourly[vtype]; slab = `${hrs} hr × ₹${t.pdHourly[vtype]}`; note = `Above ${t.pdHour} min — ₹${t.pdHourly[vtype]} per hour`; }
+    const sl: Slab[] = t.pdSlabs;
+    const i = sl.findIndex((x) => m <= x.upto);
+    if (i >= 0) {
+      parking = sl[i].rate[vtype] ?? 0; slab = slabLabel(sl, i);
+      note = parking === 0 ? `Within ${fmtMin(sl[i].upto)} — FREE` : `${slab} — Pick & Drop charge`;
+    } else {
+      const hrs = Math.ceil(m / 60); parking = hrs * (t.pdHourly[vtype] ?? 0);
+      slab = `${hrs} hr × ₹${t.pdHourly[vtype]}`; note = `Above ${fmtMin(sl[sl.length - 1].upto)} — ₹${t.pdHourly[vtype]} per hour`;
+    }
   } else parkCalc();
   const days = Math.ceil(m / 1440);
   const h = helmet ? days * t.helmet : 0;
@@ -137,6 +181,23 @@ const minutesSince = (d: any) => (Date.now() - new Date(d).getTime()) / 60000;
 const istDate = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
 async function audit(actor: string, action: string, details: any) { await sql`insert into audit(actor,action,details) values(${actor},${action},${JSON.stringify(details ?? {})}::jsonb)`; }
 
+const PHOTO_COLS = `(select id from photos p where p.ticket_id=t.id and p.kind='in' order by p.id desc limit 1) as in_photo,
+  (select id from photos p where p.ticket_id=t.id and p.kind='out' order by p.id desc limit 1) as out_photo`;
+async function savePhoto(ticketId: number, kind: "in" | "out", b64: any) {
+  if (typeof b64 !== "string" || b64.length < 100) return;
+  const data = Buffer.from(b64.replace(/^data:image\/\w+;base64,/, ""), "base64");
+  if (data.length > 2_000_000 || data[0] !== 0xff || data[1] !== 0xd8) return; // JPEG only, ≤2 MB
+  await sql`insert into photos(ticket_id,kind,data) values(${ticketId},${kind},${data})`;
+}
+async function cleanupPhotos() {
+  try {
+    const cfg = await getConfig();
+    const days = Math.max(7, Number(cfg.photoDays) || 90);
+    const r = await sql`delete from photos where created_at < now() - make_interval(days => ${days})`;
+    if (r.count) console.log("photos cleanup: removed", r.count);
+  } catch (e) { console.error("photos cleanup", e); }
+}
+
 function ticketOut(r: any, cfg: any) {
   const live = r.status === "inside" ? calcCharge(cfg, r.kind, r.vtype, minutesSince(r.in_at), r.helmet) : null;
   return { ...r, live };
@@ -164,8 +225,9 @@ async function attendantHome(user: any) {
   const cfg = await getConfig();
   const [shift] = await sql`select * from shifts where id=${user.shift}`;
   const stats = shift ? await shiftStats(shift.id) : null;
-  const byType = await sql`select vtype, count(*)::int n from tickets where status='inside' and not deleted group by vtype`;
-  const [pd] = await sql`select count(*)::int n, count(*) filter (where amount=0 and status='out')::int free from tickets where kind='pd' and not deleted and (in_at at time zone ${TZ})::date = (now() at time zone ${TZ})::date`;
+  // Attendants only see what they handled in their own shift.
+  const byType = await sql`select vtype, count(*)::int n from tickets where status='inside' and not deleted and in_shift=${user.shift} group by vtype`;
+  const [pd] = await sql`select count(*)::int n, count(*) filter (where amount=0 and status='out')::int free from tickets where kind='pd' and not deleted and in_shift=${user.shift}`;
   const [stand] = await sql`select * from stands where id=${user.stand}`;
   return { user, config: cfg, shift, stats, stand, inside: Object.fromEntries(byType.map((r: any) => [r.vtype, r.n])), pd };
 }
@@ -206,6 +268,7 @@ const routes: Record<string, (c: Ctx) => Promise<Response>> = {
     const token = (kind === "pd" ? "PD-" : "T-") + String(n % 10000).padStart(4, "0");
     const [t] = await sql`insert into tickets(token_no,kind,vtype,vehicle_no,mobile,helmet,stand_id,in_by,in_shift,pass_id)
       values(${token},${kind},${vtype},${no},${String(body.mobile || "").replace(/\D/g, "").slice(-10)},${!!body.helmet},${user.stand},${user.id},${user.shift},${passId}) returning *`;
+    await savePhoto(t.id, "in", body.photo);
     return json({ ticket: t, config: cfg });
   },
 
@@ -214,12 +277,12 @@ const routes: Record<string, (c: Ctx) => Promise<Response>> = {
     const q = String(url.searchParams.get("q") || "").trim().toUpperCase();
     let rows: any[] = [];
     const idm = q.match(/^BKSC:(\d+)$/) || q.match(/^#?(\d+)$/);
-    if (q.match(/^BKSC:\d+$/) && idm) rows = await sql`select * from tickets where id=${Number(idm[1])} and not deleted`;
+    if (q.match(/^BKSC:\d+$/) && idm) rows = await sql.unsafe(`select t.*, ${PHOTO_COLS} from tickets t where t.id=$1 and not t.deleted`, [Number(idm[1])]);
     if (!rows.length) {
       let tok = q.replace(/\s/g, "");
       if (/^\d+$/.test(tok)) tok = "T-" + tok.padStart(4, "0");
       if (/^(T|PD)\d+$/.test(tok)) tok = tok.replace(/^(T|PD)(\d+)$/, (_, a, b) => a + "-" + b.padStart(4, "0"));
-      rows = await sql`select * from tickets where not deleted and status='inside' and (token_no=${tok} or replace(vehicle_no,' ','')=${q.replace(/[^A-Z0-9]/g, "")}) order by in_at desc limit 1`;
+      rows = await sql.unsafe(`select t.*, ${PHOTO_COLS} from tickets t where not t.deleted and t.status='inside' and (t.token_no=$1 or replace(t.vehicle_no,' ','')=$2) order by t.in_at desc limit 1`, [tok, q.replace(/[^A-Z0-9]/g, "")]);
     }
     if (!rows.length) return err("Token nahi mila / vehicle andar nahi hai", 404);
     return json({ ticket: ticketOut(rows[0], cfg), config: cfg });
@@ -233,6 +296,7 @@ const routes: Record<string, (c: Ctx) => Promise<Response>> = {
     const c = calcCharge(cfg, t.kind, t.vtype, minutesSince(t.in_at), t.helmet, !!body.lost);
     const mode = c.total === 0 ? (t.kind === "pass" ? "Pass" : "Free") : body.payMode === "UPI" ? "UPI" : "Cash";
     const [u] = await sql`update tickets set status='out', out_at=now(), out_by=${user.id}, out_shift=${user.shift}, minutes=${c.minutes}, slab=${c.slab}, amt_parking=${c.parking}, amt_helmet=${c.helmet}, amt_penalty=${c.penalty}, amount=${c.total}, pay_mode=${mode} where id=${t.id} and status='inside' returning *`;
+    if (u) await savePhoto(t.id, "out", body.photo);
     return json({ ticket: u, charge: c, config: cfg });
   },
 
@@ -242,13 +306,27 @@ const routes: Record<string, (c: Ctx) => Promise<Response>> = {
     return t ? json({ ticket: ticketOut(t, cfg), config: cfg }) : err("Not found", 404);
   },
 
-  "GET /api/inside": async ({ url }) => {
+  "GET /api/inside": async ({ url, user }) => {
     const cfg = await getConfig();
     const type = url.searchParams.get("type") || "";
     const q = (url.searchParams.get("q") || "").toUpperCase().replace(/[^A-Z0-9-]/g, "");
-    const rows = await sql.unsafe(`select t.*, s.name as in_by_name from tickets t left join staff s on s.id=t.in_by where t.status='inside' and not t.deleted
-      ${type ? "and t.vtype=$1" : "and $1=''"} ${q ? "and (replace(t.vehicle_no,' ','') like '%'||$2||'%' or t.token_no like '%'||$2||'%')" : "and $2=''"} order by t.in_at asc limit 1000`, [type, q]);
+    const rows = await sql.unsafe(`select t.*, s.name as in_by_name, ${PHOTO_COLS} from tickets t left join staff s on s.id=t.in_by where t.status='inside' and not t.deleted and t.in_shift=$3
+      ${type ? "and t.vtype=$1" : "and $1=''"} ${q ? "and (replace(t.vehicle_no,' ','') like '%'||$2||'%' or t.token_no like '%'||$2||'%')" : "and $2=''"} order by t.in_at asc limit 1000`, [type, q, user.shift ?? -1]);
     return json(rows.map((r: any) => ticketOut(r, cfg)));
+  },
+
+  // Everything this attendant did in the current shift (entries and exits).
+  "GET /api/my-records": async ({ user }) => {
+    const cfg = await getConfig();
+    const rows = await sql.unsafe(`select t.*, ${PHOTO_COLS} from tickets t where not t.deleted and (t.in_shift=$1 or t.out_shift=$1)
+      order by coalesce(t.out_at, t.in_at) desc limit 500`, [user.shift ?? -1]);
+    return json(rows.map((r: any) => ({ ...ticketOut(r, cfg), mine_in: r.in_shift === user.shift, mine_out: r.out_shift === user.shift })));
+  },
+
+  "GET /api/photo": async ({ url }) => {
+    const [p] = await sql`select data from photos where id=${Number(url.searchParams.get("id"))}`;
+    if (!p) return new Response("Not found", { status: 404 });
+    return new Response(p.data, { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=86400" } });
   },
 
   "GET /api/shift": async ({ user }) => {
@@ -299,22 +377,22 @@ const routes: Record<string, (c: Ctx) => Promise<Response>> = {
 
   "GET /api/admin/records": async ({ url }) => {
     const date = url.searchParams.get("date") || istDate();
-    const rows = await sql`select t.*, a.name in_by_name, b.name out_by_name from tickets t left join staff a on a.id=t.in_by left join staff b on b.id=t.out_by
-      where not t.deleted and ((t.in_at at time zone ${TZ})::date = ${date}::date or (t.out_at at time zone ${TZ})::date = ${date}::date) order by t.in_at`;
+    const rows = await sql.unsafe(`select t.*, a.name in_by_name, b.name out_by_name, ${PHOTO_COLS} from tickets t left join staff a on a.id=t.in_by left join staff b on b.id=t.out_by
+      where not t.deleted and ((t.in_at at time zone '${TZ}')::date = $1::date or (t.out_at at time zone '${TZ}')::date = $1::date) order by t.in_at`, [date]);
     return json(rows);
   },
 
   "GET /api/admin/search": async ({ url }) => {
     const q = (url.searchParams.get("q") || "").toUpperCase().replace(/[^A-Z0-9-]/g, "");
     if (q.length < 2) return json([]);
-    const rows = await sql`select t.*, a.name in_by_name, b.name out_by_name from tickets t left join staff a on a.id=t.in_by left join staff b on b.id=t.out_by
-      where not t.deleted and (replace(t.vehicle_no,' ','') like ${"%" + q + "%"} or t.token_no = ${q} or t.mobile like ${"%" + q + "%"}) order by t.in_at desc limit 100`;
+    const rows = await sql.unsafe(`select t.*, a.name in_by_name, b.name out_by_name, ${PHOTO_COLS} from tickets t left join staff a on a.id=t.in_by left join staff b on b.id=t.out_by
+      where not t.deleted and (replace(t.vehicle_no,' ','') like $1 or t.token_no = $2 or t.mobile like $1) order by t.in_at desc limit 100`, ["%" + q + "%", q]);
     return json(rows);
   },
 
   "GET /api/admin/inside": async () => {
     const cfg = await getConfig();
-    const rows = await sql`select t.*, s.name in_by_name from tickets t left join staff s on s.id=t.in_by where t.status='inside' and not t.deleted order by t.in_at`;
+    const rows = await sql.unsafe(`select t.*, s.name in_by_name, ${PHOTO_COLS} from tickets t left join staff s on s.id=t.in_by where t.status='inside' and not t.deleted order by t.in_at`);
     return json(rows.map((r: any) => ticketOut(r, cfg)));
   },
 
@@ -418,7 +496,13 @@ const routes: Record<string, (c: Ctx) => Promise<Response>> = {
   "GET /api/admin/config": async () => json(await getConfig()),
   "POST /api/admin/config": async ({ user, body }) => {
     const cur = await getConfig();
-    const next = { ...cur, ...body, tariff: { ...cur.tariff, ...(body.tariff || {}) } };
+    if (body.tariff) {
+      const t = normalizeTariff({ ...cur.tariff, ...body.tariff });
+      if (!t.parkSlabs.length || !t.pdSlabs.length) return err("Kam se kam ek slab chahiye");
+      body.tariff = t;
+    }
+    if (body.photoDays !== undefined) body.photoDays = Math.max(7, Math.min(3650, num(body.photoDays) || 90));
+    const next = { ...cur, ...body, tariff: normalizeTariff(body.tariff || cur.tariff) };
     await sql`update settings set value=${JSON.stringify(next)}::jsonb where key='config'`;
     CONFIG_CACHE = null;
     await audit(user.name, "update_config", { keys: Object.keys(body) });
@@ -436,7 +520,7 @@ async function handle(req: Request) {
     if (!fn) return err("Not found", 404);
     let user = null;
     if (!p.startsWith("/api/public/") && p !== "/api/login") {
-      user = await verify((req.headers.get("authorization") || "").replace("Bearer ", ""));
+      user = await verify((req.headers.get("authorization") || "").replace("Bearer ", "") || url.searchParams.get("t"));
       if (!user) return err("Login expired", 401);
       if (p.startsWith("/api/admin/") && user.role !== "admin") return err("Admin only", 403);
     }
@@ -454,5 +538,7 @@ async function handle(req: Request) {
 }
 
 await migrate();
+await cleanupPhotos();
+setInterval(cleanupPhotos, 6 * 3600 * 1000);
 const server = Bun.serve({ port: Number(Bun.env.PORT || 3000), fetch: handle });
 console.log("BKSC Parking running on :" + server.port);

@@ -40,6 +40,9 @@ input.vno{text-transform:uppercase;font-weight:700;letter-spacing:.06em;font-siz
 </style></head><body><div id="app"></div><div class="nav" id="nav" hidden><div></div></div>
 <script src="/qrcode.js"></script>
 <script>
+const fmM=m=>m<60?m+' min':(+(m/60).toFixed(2))+' hr';
+function slabText(t,kind,v){const pd=kind==='pd',sl=(pd?t.pdSlabs:t.parkSlabs)||[];return `<b>${pd?'Pick & Drop tariff':'Parking rate'} · ${TL[v]}</b><br>`+sl.map((s,i)=>`${i?fmM(sl[i-1].upto)+' – ':'Up to '}${fmM(s.upto)} — ${s.rate[v]?rs(s.rate[v]):'Free'}`).join('<br>')+(sl.length?`<br>Above ${fmM(sl[sl.length-1].upto)} — ${pd?rs(t.pdHourly[v])+' per hour':rs(t.perDay[v])+' per day'}`:'')}
+
 const $=s=>document.querySelector(s), app=$('#app');
 const TYPES=[['cycle','🚲','Cycle'],['bike','🛵','Bike'],['auto','🛺','Auto'],['car','🚗','Car'],['bus','🚌','Bus']];
 const TL={cycle:'Cycle',bike:'Scooter / Bike',auto:'Auto / Toto',car:'Car',bus:'Bus / Mini bus'};
@@ -83,7 +86,7 @@ app.innerHTML=`<div class="top"><small>${esc(h.config.station)} · ${esc(h.stand
 <div class="stats"><div><b>${st.in||0}</b>IN</div><div><b>${st.out||0}</b>OUT</div><div><b>${tot}</b>INSIDE</div></div></div>
 <div class="wrap"><div class="two" style="margin-bottom:12px"><button class="btn g bigbtn" onclick="go('vin')">⬇ Vehicle IN</button><button class="btn r bigbtn" onclick="go('scan')">⬆ Vehicle OUT</button></div>
 <div class="card"><div class="row sp"><b>Vehicles inside</b><b>${tot}</b></div><div class="list">${TYPES.map(([k,i])=>`<div class="it" onclick="go('inside','${k}')"><div class="ico">${i}</div><div class="f1">${TL[k]}</div><b>${ins[k]||0}</b></div>`).join('')}</div></div>
-<div class="card row sp"><div><b>Pick & Drop today: ${h.pd?.n||0}</b><div class="mut">${h.pd?.free||0} free (within ${h.config.tariff.pdFree} min)</div></div><span style="font-size:26px">🚕</span></div>
+<div class="card row sp"><div><b>Pick & Drop today: ${h.pd?.n||0}</b><div class="mut">${h.pd?.free||0} free (within ${(h.config.tariff.pdSlabs||[])[0]?.upto??15} min)</div></div><span style="font-size:26px">🚕</span></div>
 <div class="two"><button class="btn o" onclick="go('profile')">🖨 Printer</button><button class="btn o" onclick="go('scan')">📷 Scan token</button></div></div>`};
 
 // ---------- Vehicle IN ----------
@@ -100,7 +103,7 @@ app.innerHTML=`${bar('Vehicle IN')}<div class="wrap"><div class="card">
 <button class="btn g" id="gen">Generate token & print</button></div>`;
 const paint=()=>{document.querySelectorAll('.seg button').forEach(b=>b.classList.toggle('on',b.dataset.k===IN.kind));document.querySelectorAll('.chip').forEach(b=>b.classList.toggle('on',b.dataset.t===IN.vtype));
 $('#hel').classList.toggle('on',IN.helmet);$('#hrow').style.display=IN.kind==='pd'?'none':'';
-const v=IN.vtype;$('#rate').innerHTML=IN.kind==='pd'?`<b>Pick & Drop tariff · ${TL[v]}</b><br>Up to ${t.pdFree} min — Free<br>${t.pdFree} – ${t.pdMax} min — ${rs(t.pd[v])}<br>${t.pdMax} – ${t.pdHour} min — ${rs(t.pd2[v])}<br>Above ${t.pdHour} min — ${rs(t.pdHourly[v])} per hour`:`<b>${TL[v]} rate · pay at exit</b><br>2 hr ${rs(t.parking[v][0])} · 6 hr ${rs(t.parking[v][1])} · 12 hr ${rs(t.parking[v][2])} · 24 hr ${rs(t.parking[v][3])}`;
+const v=IN.vtype;$('#rate').innerHTML=slabText(t,IN.kind,v);
 $('#gen').textContent=IN.kind==='pd'?'Print Pick & Drop token':'Generate token & print'};
 document.querySelectorAll('.seg button').forEach(b=>b.onclick=()=>{IN.kind=b.dataset.k;paint()});
 document.querySelectorAll('.chip').forEach(b=>b.onclick=()=>{IN.vtype=b.dataset.t;paint()});

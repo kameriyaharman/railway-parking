@@ -4,7 +4,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { Alert, Linking, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { api, ApiError, type Kind, type Ticket, type VType } from "../api";
 import { Btn, C, Card, Input, Label, Muted, Pill, Seg, Slip, Toggle, TopBar, s } from "../components/ui";
-import { digits, dt, dur, rs, TL, TYPES } from "../format";
+import { PlateCapture, type Photo } from "../components/PlateCapture";
+import { digits, dt, dur, rs, tariffLines, TL, TYPES } from "../format";
 import { useApp } from "../store";
 
 const METHOD = { bt: "Bluetooth printer", rawbt: "RawBT app", off: "Printing OFF" } as const;
@@ -17,14 +18,15 @@ export function VehicleIn() {
   const [mob, setMob] = useState("");
   const [helmet, setHelmet] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [photo, setPhoto] = useState<Photo | null>(null);
   const ref = useRef<TextInput>(null);
-  useEffect(() => { setTimeout(() => ref.current?.focus(), 250); }, []);
+
   const t = cfg?.tariff;
 
   const submit = async (force = false) => {
     setBusy(true);
     try {
-      const r = await api<{ ticket: Ticket }>("/api/entry", { kind, vtype, vehicleNo: vno, mobile: mob, helmet: kind === "parking" && helmet, force });
+      const r = await api<{ ticket: Ticket }>("/api/entry", { kind, vtype, vehicleNo: vno, mobile: mob, helmet: kind === "parking" && helmet, force, photo: photo?.base64 });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       go({ name: "token", ticket: r.ticket });
       if (printer.autoIn) print(r.ticket, false);
@@ -57,6 +59,7 @@ export function VehicleIn() {
               );
             })}
           </View>
+          <PlateCapture photo={photo} onChange={setPhoto} onPlate={(p) => setVno(p)} title="Number plate photo (auto-fill)" />
           <Label>Vehicle number</Label>
           <Input ref={ref} big value={vno} onChangeText={(v) => setVno(v.toUpperCase())} autoCapitalize="characters" autoCorrect={false} placeholder="JH 09 AK 4521" />
           <Label>Customer mobile (optional)</Label>
@@ -64,20 +67,8 @@ export function VehicleIn() {
           {kind === "parking" ? <Toggle title="Helmet" sub={`${rs(t?.helmet)} for 24 hrs`} value={helmet} onChange={setHelmet} /> : null}
           {t ? (
             <View style={s.info}>
-              {kind === "pd" ? (
-                <>
-                  <Text style={s.b}>Pick & Drop tariff · {TL[vtype]}</Text>
-                  <Text>Up to {t.pdFree} min — Free</Text>
-                  <Text>{t.pdFree} – {t.pdMax} min — {rs(t.pd[vtype])}</Text>
-                  <Text>{t.pdMax} – {t.pdHour} min — {rs(t.pd2?.[vtype])}</Text>
-                  <Text>Above {t.pdHour} min — {rs(t.pdHourly?.[vtype])} per hour</Text>
-                </>
-              ) : (
-                <>
-                  <Text style={s.b}>{TL[vtype]} rate · pay at exit</Text>
-                  <Text>2 hr {rs(t.parking[vtype][0])} · 6 hr {rs(t.parking[vtype][1])} · 12 hr {rs(t.parking[vtype][2])} · 24 hr {rs(t.parking[vtype][3])}</Text>
-                </>
-              )}
+              <Text style={s.b}>{kind === "pd" ? "Pick & Drop tariff" : "Parking rate · pay at exit"} · {TL[vtype]}</Text>
+              {tariffLines(t, kind, vtype).map((x) => <Text key={x}>{x}</Text>)}
             </View>
           ) : null}
         </Card>

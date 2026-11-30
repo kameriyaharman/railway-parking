@@ -101,7 +101,7 @@ export function TopBar({ title, onBack }: { title: string; onBack?: () => void }
 
 const TABS: { name: Route["name"]; label: string; icon: string }[] = [
   { name: "home", label: "Home", icon: "home-variant" },
-  { name: "inside", label: "Inside", icon: "parking" },
+  { name: "inside", label: "Meri list", icon: "format-list-bulleted" },
   { name: "scan", label: "Scan", icon: "qrcode-scan" },
   { name: "shift", label: "Shift", icon: "clock-outline" },
   { name: "printer", label: "Printer", icon: "printer" },

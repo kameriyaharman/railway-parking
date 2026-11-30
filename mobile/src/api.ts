@@ -4,17 +4,13 @@ export const DEFAULT_SERVER = "https://bksc-parking-production.up.railway.app";
 export type VType = "cycle" | "bike" | "auto" | "car" | "bus";
 export type Kind = "parking" | "pd" | "pass";
 
+export type Slab = { upto: number; rate: Record<VType, number> };
 export type Tariff = {
-  slabs: number[];
-  parking: Record<VType, number[]>;
-  perDay: Record<VType, number>;
+  parkSlabs: Slab[]; // "up to N minutes" → rate, set by admin
+  pdSlabs: Slab[];
+  perDay: Record<VType, number>; // parking beyond last slab, per started 24 h
   pass: Record<VType, number>;
-  pd: Record<VType, number>;
-  pd2: Record<VType, number>;
-  pdHourly: Record<VType, number>;
-  pdFree: number;
-  pdMax: number;
-  pdHour: number;
+  pdHourly: Record<VType, number>; // Pick & Drop beyond last slab, per started hour
   helmet: number;
   lostToken: number;
 };
@@ -32,6 +28,7 @@ export type Ticket = {
   in_at: string; out_at: string | null; minutes: number | null; slab: string | null;
   amt_parking: number; amt_helmet: number; amt_penalty: number; amount: number; pay_mode: string | null;
   status: "inside" | "out"; live?: Live | null; in_by_name?: string;
+  in_photo?: number | null; out_photo?: number | null; mine_in?: boolean; mine_out?: boolean;
 };
 
 export type User = { id: number; name: string; role: string; stand: number; shift: number; label: string };
@@ -56,6 +53,9 @@ export function configureApi(opts: { server?: string; token?: string; onUnauthor
   if (opts.token !== undefined) token = opts.token;
   if (opts.onUnauthorized) onUnauthorized = opts.onUnauthorized;
 }
+
+/** URL of a stored number-plate photo (auth via query token, since <Image> can't send headers). */
+export const photoUrl = (id: number) => `${server}/api/photo?id=${id}&t=${encodeURIComponent(token)}`;
 
 export async function api<T = any>(path: string, body?: unknown): Promise<T> {
   let res: Response;

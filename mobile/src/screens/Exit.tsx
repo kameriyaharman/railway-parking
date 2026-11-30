@@ -2,9 +2,10 @@ import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as Haptics from "expo-haptics";
 import React, { useRef, useState } from "react";
-import { ScrollView, Text, View } from "react-native";
 import QRCode from "react-native-qrcode-svg";
-import { api, type Ticket } from "../api";
+import { Image, ScrollView, Text, View } from "react-native";
+import { api, photoUrl, type Ticket } from "../api";
+import { capturePlate, PlateCapture, type Photo } from "../components/PlateCapture";
 import { Btn, C, Card, Input, KV, Label, Muted, Pill, Seg, Slip, Toggle, TopBar, s } from "../components/ui";
 import { dt, dur, KIND, rs, tm, TL, ICON } from "../format";
 import { useApp } from "../store";
@@ -15,9 +16,10 @@ export function Scan() {
   const [perm, requestPerm] = useCameraPermissions();
   const [camOn, setCamOn] = useState(false);
   const [q, setQ] = useState("");
+  const [reading, setReading] = useState(false);
   const busy = useRef(false);
 
-  const find = async (value: string) => {
+  const find = async (value: string, photo?: Photo | null) => {
     const v = value.trim();
     if (!v || busy.current) return;
     busy.current = true;
@@ -25,9 +27,22 @@ export function Scan() {
       const r = await api<{ ticket: Ticket }>("/api/lookup?q=" + encodeURIComponent(v));
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       setCamOn(false);
-      go({ name: "exit", ticket: r.ticket });
+      go({ name: "exit", ticket: r.ticket, photo });
     } catch (e: any) { toast(e.message); }
     finally { setTimeout(() => { busy.current = false; }, 1200); }
+  };
+
+  // Number-plate photo → read number → find the vehicle inside; the photo is kept as the OUT photo.
+  const byPlate = async (from: "camera" | "gallery") => {
+    setCamOn(false); setReading(true);
+    try {
+      const r = await capturePlate(from);
+      if (!r) return;
+      if (!r.plate) return toast("Number saaf nahi padha — neeche type karein", 3500);
+      setQ(r.plate.replace(/\s/g, ""));
+      await find(r.plate, r.photo);
+    } catch (e: any) { toast(e.message); }
+    finally { setReading(false); }
   };
 
   const startCam = async () => {
@@ -50,6 +65,10 @@ export function Scan() {
           {camOn
             ? <Btn kind="o" icon="close" title="Camera band karein" onPress={() => setCamOn(false)} />
             : <Btn icon="qrcode-scan" title="Scan token QR" onPress={startCam} />}
+          <View style={[s.two, { marginTop: 10 }]}>
+            <Btn kind="o" icon="car-search" title="Plate photo" onPress={() => byPlate("camera")} loading={reading} style={{ flex: 1 }} />
+            <Btn kind="o" icon="image-search" title="Gallery" onPress={() => byPlate("gallery")} disabled={reading} style={{ flex: 1 }} />
+          </View>
           <Label>Ya token no. / vehicle no. daalein</Label>
           <View style={s.row}>
             <Input style={{ flex: 1, minWidth: 0 }} big value={q} onChangeText={(v) => setQ(v.toUpperCase())} autoCapitalize="characters" autoCorrect={false} placeholder="482 / JH09AK4521" onSubmitEditing={() => find(q)} returnKeyType="search" />
@@ -62,8 +81,9 @@ export function Scan() {
   );
 }
 
-export function Exit({ ticket }: { ticket: Ticket }) {
+export function Exit({ ticket, photo: initial }: { ticket: Ticket; photo?: Photo | null }) {
   const { cfg, go, toast, print, printer } = useApp();
+  const [photo, setPhoto] = useState<Photo | null>(initial || null);
   const [mode, setMode] = useState<"Cash" | "UPI">("Cash");
   const [lost, setLost] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -72,10 +92,10 @@ export function Exit({ ticket }: { ticket: Ticket }) {
   const total = l.total + (lost ? cfg.tariff.lostToken : 0);
 
   const collect = async () => {
-    if (total > 0 && mode === "UPI") return go({ name: "upi", ticket, total, lost });
+    if (total > 0 && mode === "UPI") return go({ name: "upi", ticket, total, lost, photo });
     setBusy(true);
     try {
-      const r = await api<{ ticket: Ticket }>("/api/exit", { id: ticket.id, payMode: "Cash", lost });
+      const r = await api<{ ticket: Ticket }>("/api/exit", { id: ticket.id, payMode: "Cash", lost, photo: photo?.base64 });
       go({ name: "done", ticket: r.ticket });
       if (printer.autoOut) print(r.ticket, true);
     } catch (e: any) { toast(e.message); }
@@ -99,6 +119,13 @@ export function Exit({ ticket }: { ticket: Ticket }) {
               <Muted>{TL[ticket.vtype]} · {KIND[ticket.kind]}</Muted>
             </View>
           </View>
+          {ticket.in_photo ? (
+            <View style={{ marginTop: 10 }}>
+              <Muted>IN ke time ki photo — gaadi match karein</Muted>
+              <Image source={{ uri: photoUrl(ticket.in_photo) }} style={{ width: "100%", height: 170, borderRadius: 12, marginTop: 6, backgroundColor: "#eee" }} resizeMode="cover" />
+            </View>
+          ) : null}
+          <PlateCapture photo={photo} onChange={setPhoto} title="OUT number plate photo (optional)" />
         </Card>
         <Card>
           <KV k="In time" v={dt(ticket.in_at)} />
@@ -125,7 +152,7 @@ export function Exit({ ticket }: { ticket: Ticket }) {
   );
 }
 
-export function Upi({ ticket, total, lost }: { ticket: Ticket; total: number; lost: boolean }) {
+export function Upi({ ticket, total, lost, photo }: { ticket: Ticket; total: number; lost: boolean; photo?: Photo | null }) {
   const { cfg, go, toast, print, printer } = useApp();
   const [busy, setBusy] = useState(false);
   if (!cfg) return null;
@@ -133,7 +160,7 @@ export function Upi({ ticket, total, lost }: { ticket: Ticket; total: number; lo
   const done = async (payMode: "UPI" | "Cash") => {
     setBusy(true);
     try {
-      const r = await api<{ ticket: Ticket }>("/api/exit", { id: ticket.id, payMode, lost });
+      const r = await api<{ ticket: Ticket }>("/api/exit", { id: ticket.id, payMode, lost, photo: photo?.base64 });
       go({ name: "done", ticket: r.ticket });
       if (printer.autoOut) print(r.ticket, true);
     } catch (e: any) { toast(e.message); }

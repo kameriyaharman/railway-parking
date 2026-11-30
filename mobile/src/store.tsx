@@ -3,6 +3,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { BackHandler } from "react-native";
 import { configureApi, DEFAULT_SERVER, type Config, type Ticket, type User } from "./api";
+import type { Photo } from "./components/PlateCapture";
 import { DEFAULT_PRINTER, printSlip, type PrinterSettings } from "./printer";
 
 export type Route =
@@ -11,8 +12,8 @@ export type Route =
   | { name: "vin" }
   | { name: "token"; ticket: Ticket }
   | { name: "scan" }
-  | { name: "exit"; ticket: Ticket }
-  | { name: "upi"; ticket: Ticket; total: number; lost: boolean }
+  | { name: "exit"; ticket: Ticket; photo?: Photo | null }
+  | { name: "upi"; ticket: Ticket; total: number; lost: boolean; photo?: Photo | null }
   | { name: "done"; ticket: Ticket }
   | { name: "inside"; type?: string }
   | { name: "shift" }

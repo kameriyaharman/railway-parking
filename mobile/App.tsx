@@ -23,8 +23,8 @@ function Router() {
     case "vin": screen = <VehicleIn />; break;
     case "token": screen = <Token ticket={route.ticket} />; break;
     case "scan": screen = <Scan />; break;
-    case "exit": screen = <Exit ticket={route.ticket} />; break;
-    case "upi": screen = <Upi ticket={route.ticket} total={route.total} lost={route.lost} />; break;
+    case "exit": screen = <Exit ticket={route.ticket} photo={route.photo} />; break;
+    case "upi": screen = <Upi ticket={route.ticket} total={route.total} lost={route.lost} photo={route.photo} />; break;
     case "done": screen = <Done ticket={route.ticket} />; break;
     case "inside": screen = <Inside key={route.type || "all"} type={route.type} />; break;
     case "shift": screen = <Shift />; break;

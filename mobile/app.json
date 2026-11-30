@@ -2,7 +2,7 @@
   "expo": {
     "name": "BKSC Parking",
     "slug": "bksc-parking",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "newArchEnabled": true,
@@ -13,7 +13,7 @@
     },
     "android": {
       "package": "com.nikitaagencies.bkscparking",
-      "versionCode": 3,
+      "versionCode": 4,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#0f2a4a"
@@ -37,6 +37,14 @@
         {
           "cameraPermission": "Token ka QR scan karne ke liye camera chahiye",
           "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Number plate ki photo lene ke liye camera chahiye",
+          "photosPermission": "Number plate ki photo chunne ke liye",
+          "microphonePermission": false
         }
       ]
     ]

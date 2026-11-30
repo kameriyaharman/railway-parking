@@ -51,7 +51,7 @@ export default function Home() {
         </View>
         <Card>
           <View style={[s.row, { justifyContent: "space-between", marginBottom: 4 }]}>
-            <Text style={s.b}>Vehicles inside</Text><Text style={s.b}>{total}</Text>
+            <Text style={s.b}>Meri shift · andar</Text><Text style={s.b}>{total}</Text>
           </View>
           {TYPES.map((t) => (
             <Pressable key={t.key} onPress={() => reset({ name: "inside", type: t.key })} style={[s.row, { paddingVertical: 9, borderTopWidth: 1, borderTopColor: "#f1f5f9" }]}>
@@ -63,8 +63,8 @@ export default function Home() {
         </Card>
         <Card style={[s.row, { justifyContent: "space-between" }]}>
           <View>
-            <Text style={s.b}>Pick & Drop today: {h?.pd.n || 0}</Text>
-            <Muted>{h?.pd.free || 0} free (within {h?.config.tariff.pdFree ?? 15} min)</Muted>
+            <Text style={s.b}>Meri shift · Pick & Drop: {h?.pd.n || 0}</Text>
+            <Muted>{h?.pd.free || 0} free (within {h?.config.tariff.pdSlabs?.[0]?.upto ?? 15} min)</Muted>
           </View>
           <MaterialCommunityIcons name="taxi" size={30} color={C.a} />
         </Card>

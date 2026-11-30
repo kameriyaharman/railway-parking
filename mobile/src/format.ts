@@ -39,3 +39,14 @@ export function dur(m?: number | null) {
   return v < 60 ? `${v} min` : `${Math.floor(v / 60)} h ${pad(v % 60)} m`;
 }
 export const digits = (s: string) => s.replace(/\D/g, "");
+
+/** "90" → "1.5 hr", "15" → "15 min" */
+export const fmMin = (m: number) => (m < 60 ? `${m} min` : `${+(m / 60).toFixed(2)} hr`);
+/** Tariff lines for one vehicle type, e.g. ["Up to 15 min — Free", "15 min – 30 min — ₹25", "Above 1 hr — ₹60 per hour"]. */
+export function tariffLines(t: import("./api").Tariff, kind: "parking" | "pd", v: import("./api").VType): string[] {
+  const pd = kind === "pd";
+  const sl = (pd ? t.pdSlabs : t.parkSlabs) || [];
+  const lines = sl.map((x, i) => `${i ? fmMin(sl[i - 1].upto) + " – " : "Up to "}${fmMin(x.upto)} — ${x.rate[v] ? rs(x.rate[v]) : "Free"}`);
+  if (sl.length) lines.push(`Above ${fmMin(sl[sl.length - 1].upto)} — ${pd ? rs(t.pdHourly[v]) + " per hour" : rs(t.perDay[v]) + " per day"}`);
+  return lines;
+}
