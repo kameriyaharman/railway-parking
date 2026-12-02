@@ -61,7 +61,7 @@ async function api(path,body){
   const j=await r.json().catch(()=>({error:'Network error'}));
   if(r.status===401&&!path.includes('login')){logout();throw new Error('Login expired')}
   if(!r.ok){const e=new Error(j.error||'Error');e.data=j;e.status=r.status;throw e}return j}
-function logout(){localStorage.removeItem('tok');localStorage.removeItem('user');S.token='';S.user=null;go('login')}
+function logout(){const was=S.token;localStorage.removeItem('tok');localStorage.removeItem('user');S.token='';S.user=null;if(was)go('login')}
 function nav(on){const n=$('#nav');n.hidden=!on;if(!on)return;n.firstChild.innerHTML=[['home','🏠','Home'],['inside','🅿️','Inside'],['scan','📷','Scan'],['shift','🕒','Shift'],['profile','⚙️','Printer']].map(([k,i,l])=>`<button class="${k===cur?'on':''}" onclick="go('${k}')"><i>${i}</i>${l}</button>`).join('')}
 let cur='';
 function go(v,a){cur=v;stopCam();window.scrollTo(0,0);(V[v]||V.home)(a)}
