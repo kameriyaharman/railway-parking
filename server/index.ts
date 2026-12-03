@@ -31,7 +31,7 @@ const DEFAULT_CONFIG = {
       { upto: 60, rate: { cycle: 60, bike: 60, auto: 60, car: 60, bus: 60 } },
     ],
     pdHourly: { cycle: 60, bike: 60, auto: 60, car: 60, bus: 60 },
-    helmet: 12, lostToken: 50,
+    helmet: 12, lostToken: 50, midnightDay: true,
   } as any,
   photoDays: 90,
   alerts: { dailySummary: true, full90: true, cashMismatch: true },
@@ -111,6 +111,7 @@ export function normalizeTariff(t: any) {
     parkSlabs, pdSlabs,
     perDay: rates(t?.perDay ?? d.perDay), pass: rates(t?.pass ?? d.pass), pdHourly: rates(t?.pdHourly ?? d.pdHourly),
     helmet: num(t?.helmet ?? d.helmet), lostToken: num(t?.lostToken ?? d.lostToken),
+    midnightDay: t?.midnightDay !== false,
   };
 }
 /** Adds the old field names so app versions ≤1.0.2 keep showing rates. */
@@ -127,14 +128,23 @@ function withLegacy(t: ReturnType<typeof normalizeTariff>) {
 export const fmtMin = (m: number) => (m < 60 ? `${m} min` : `${+(m / 60).toFixed(2)} hr${m === 60 ? "" : "s"}`);
 const slabLabel = (sl: Slab[], i: number) => (i === 0 ? `Up to ${fmtMin(sl[0].upto)}` : `${fmtMin(sl[i - 1].upto)}–${fmtMin(sl[i].upto)}`);
 
-export function calcCharge(cfg: any, kind: string, vtype: string, minutes: number, helmet: boolean, lost = false) {
+// IST calendar day number of a timestamp (day changes at 12 midnight in India).
+const istDay = (x: any) => Math.floor((new Date(x).getTime() + 330 * 60000) / 86400000);
+
+export function calcCharge(cfg: any, kind: string, vtype: string, minutes: number, helmet: boolean, lost = false, inAt?: any, outAt: any = Date.now()) {
   const t = cfg.tariff;
   const m = Math.max(1, Math.ceil(minutes));
   let parking = 0, slab = "", note = "";
+  // Midnight rule: if the vehicle stays past 12 AM, every calendar date it touched is charged as a full day.
+  const calDays = inAt ? istDay(outAt) - istDay(inAt) + 1 : 1;
+  const midnight = t.midnightDay !== false && kind === "parking" && calDays >= 2;
   const parkCalc = () => {
     const sl: Slab[] = t.parkSlabs;
     const i = sl.findIndex((x) => m <= x.upto);
-    if (i >= 0) { parking = sl[i].rate[vtype] ?? 0; slab = slabLabel(sl, i); }
+    if (midnight) {
+      const d = Math.max(calDays, Math.ceil(m / 1440));
+      parking = d * (t.perDay[vtype] ?? 0); slab = `${d} days × ₹${t.perDay[vtype]}`; note = `Raat 12 baje ke baad — ${d} din ka charge`;
+    } else if (i >= 0) { parking = sl[i].rate[vtype] ?? 0; slab = slabLabel(sl, i); }
     else { const d = Math.ceil(m / 1440); parking = d * (t.perDay[vtype] ?? 0); slab = `${d} day${d > 1 ? "s" : ""} × ₹${t.perDay[vtype]}`; }
   };
   if (kind === "pass") { slab = "Monthly pass"; }
@@ -149,7 +159,7 @@ export function calcCharge(cfg: any, kind: string, vtype: string, minutes: numbe
       slab = `${hrs} hr × ₹${t.pdHourly[vtype]}`; note = `Above ${fmtMin(sl[sl.length - 1].upto)} — ₹${t.pdHourly[vtype]} per hour`;
     }
   } else parkCalc();
-  const days = Math.ceil(m / 1440);
+  const days = midnight ? Math.max(calDays, Math.ceil(m / 1440)) : Math.ceil(m / 1440);
   const h = helmet ? days * t.helmet : 0;
   const pen = lost ? t.lostToken : 0;
   return { minutes: m, slab, note, parking, helmet: h, penalty: pen, total: parking + h + pen };
@@ -199,7 +209,7 @@ async function cleanupPhotos() {
 }
 
 function ticketOut(r: any, cfg: any) {
-  const live = r.status === "inside" ? calcCharge(cfg, r.kind, r.vtype, minutesSince(r.in_at), r.helmet) : null;
+  const live = r.status === "inside" ? calcCharge(cfg, r.kind, r.vtype, minutesSince(r.in_at), r.helmet, false, r.in_at) : null;
   return { ...r, live };
 }
 
@@ -293,7 +303,7 @@ const routes: Record<string, (c: Ctx) => Promise<Response>> = {
     const [t] = await sql`select * from tickets where id=${Number(body.id)} and not deleted`;
     if (!t) return err("Ticket nahi mila", 404);
     if (t.status !== "inside") return json({ ticket: t, config: cfg, already: true });
-    const c = calcCharge(cfg, t.kind, t.vtype, minutesSince(t.in_at), t.helmet, !!body.lost);
+    const c = calcCharge(cfg, t.kind, t.vtype, minutesSince(t.in_at), t.helmet, !!body.lost, t.in_at);
     const mode = c.total === 0 ? (t.kind === "pass" ? "Pass" : "Free") : body.payMode === "UPI" ? "UPI" : "Cash";
     const [u] = await sql`update tickets set status='out', out_at=now(), out_by=${user.id}, out_shift=${user.shift}, minutes=${c.minutes}, slab=${c.slab}, amt_parking=${c.parking}, amt_helmet=${c.helmet}, amt_penalty=${c.penalty}, amount=${c.total}, pay_mode=${mode} where id=${t.id} and status='inside' returning *`;
     if (u) await savePhoto(t.id, "out", body.photo);

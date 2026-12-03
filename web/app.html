@@ -41,7 +41,7 @@ input.vno{text-transform:uppercase;font-weight:700;letter-spacing:.06em;font-siz
 <script src="/qrcode.js"></script>
 <script>
 const fmM=m=>m<60?m+' min':(+(m/60).toFixed(2))+' hr';
-function slabText(t,kind,v){const pd=kind==='pd',sl=(pd?t.pdSlabs:t.parkSlabs)||[];return `<b>${pd?'Pick & Drop tariff':'Parking rate'} · ${TL[v]}</b><br>`+sl.map((s,i)=>`${i?fmM(sl[i-1].upto)+' – ':'Up to '}${fmM(s.upto)} — ${s.rate[v]?rs(s.rate[v]):'Free'}`).join('<br>')+(sl.length?`<br>Above ${fmM(sl[sl.length-1].upto)} — ${pd?rs(t.pdHourly[v])+' per hour':rs(t.perDay[v])+' per day'}`:'')}
+function slabText(t,kind,v){const pd=kind==='pd',sl=(pd?t.pdSlabs:t.parkSlabs)||[];return `<b>${pd?'Pick & Drop tariff':'Parking rate'} · ${TL[v]}</b><br>`+sl.map((s,i)=>`${i?fmM(sl[i-1].upto)+' – ':'Up to '}${fmM(s.upto)} — ${s.rate[v]?rs(s.rate[v]):'Free'}`).join('<br>')+(sl.length?`<br>Above ${fmM(sl[sl.length-1].upto)} — ${pd?rs(t.pdHourly[v])+' per hour':rs(t.perDay[v])+' per day'}`:'')+(!pd&&t.midnightDay!==false?'<br>Raat 12 baje ke baad naya din gina jayega':'')}
 
 const $=s=>document.querySelector(s), app=$('#app');
 const TYPES=[['cycle','🚲','Cycle'],['bike','🛵','Bike'],['auto','🛺','Auto'],['car','🚗','Car'],['bus','🚌','Bus']];

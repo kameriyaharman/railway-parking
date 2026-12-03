@@ -48,5 +48,6 @@ export function tariffLines(t: import("./api").Tariff, kind: "parking" | "pd", v
   const sl = (pd ? t.pdSlabs : t.parkSlabs) || [];
   const lines = sl.map((x, i) => `${i ? fmMin(sl[i - 1].upto) + " – " : "Up to "}${fmMin(x.upto)} — ${x.rate[v] ? rs(x.rate[v]) : "Free"}`);
   if (sl.length) lines.push(`Above ${fmMin(sl[sl.length - 1].upto)} — ${pd ? rs(t.pdHourly[v]) + " per hour" : rs(t.perDay[v]) + " per day"}`);
+  if (!pd && (t as any).midnightDay !== false) lines.push("Raat 12 baje ke baad naya din gina jayega");
   return lines;
 }
