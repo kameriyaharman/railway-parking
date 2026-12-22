@@ -524,6 +524,12 @@ const routes: Record<string, (c: Ctx) => Promise<Response>> = {
 async function handle(req: Request) {
   const url = new URL(req.url);
   const p = url.pathname;
+  // Maintenance switch: Railway variable MAINTENANCE=1 closes the app and admin panel (data untouched).
+  if (Bun.env.MAINTENANCE === "1" && p !== "/health") {
+    const msg = Bun.env.MAINTENANCE_MSG || "BKSC Parking abhi band hai. Kripya baad me koshish karein.";
+    if (p.startsWith("/api/")) return Response.json({ error: msg }, { status: 503 });
+    return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BKSC Parking</title><body style="font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;margin:0;background:#f4f6fa;color:#1d2b44"><div style="text-align:center;padding:24px"><div style="font-size:42px">🅿️</div><h2>BKSC Parking</h2><p>${msg.replace(/</g, "&lt;")}</p></div></body>`, { status: 503, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+  }
   if (p.startsWith("/api/")) {
     const key = `${req.method} ${p}`;
     const fn = routes[key];
